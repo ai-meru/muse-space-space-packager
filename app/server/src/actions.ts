@@ -1140,9 +1140,15 @@ export const Actions = {
         return { started: false, message: MSG.noUpload[lang] };
       }
       const runId = await insertRun(ctx, "install", upload.filename, lang);
+      // Hand the materializer the blob URL too, exactly like
+      // getUploadInfo does for inspectZip: some environments can only
+      // reach the bytes through the URL fetch, and the disk-only read
+      // would fail the install before it starts.
+      const url = (await ctx.blobs.getUrl(upload.blobKey)) ?? "";
       let localPath: string | null = null;
       try {
         const materialized = await ctx.executePrivileged(Privileged.materializeUpload, {
+          url,
           key: upload.blobKey,
           runId,
           filename: upload.filename,

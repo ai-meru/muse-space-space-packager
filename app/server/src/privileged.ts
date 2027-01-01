@@ -43,9 +43,14 @@ export const Privileged = definePrivilegedContracts({
   },
   // Writes an uploaded blob's bytes to a real file under the space's
   // uploads/ folder so an install task can copy it from a local path
-  // instead of fetching a blob URL (which a task cannot resolve).
+  // instead of fetching a blob URL (which a task cannot resolve). The
+  // bytes are loaded exactly like inspectZip loads them: an absolute
+  // blob URL is fetched first, and any failure falls back to the disk
+  // blob store, so an environment where only the URL route reaches the
+  // bytes still materializes.
   materializeUpload: {
     request: z.object({
+      url: z.string(),
       key: z.string().min(1),
       runId: z.number().int(),
       filename: z.string().min(1),
@@ -402,11 +407,11 @@ export const PrivilegedHandlers = definePrivilegedHandlers(Privileged, {
       return { slug: null };
     }
   },
-  materializeUpload: async ({ key, runId, filename }) => {
+  materializeUpload: async ({ url, key, runId, filename }) => {
     try {
       const safe = sanitizeUploadName(filename);
       if (!safe) return { ok: false, path: null };
-      const bytes = await loadBlobBytes(key);
+      const bytes = await loadZipBytes(url, key);
       if (!bytes) return { ok: false, path: null };
       const dir = join(spaceDir(), "uploads");
       await mkdir(dir, { recursive: true });
