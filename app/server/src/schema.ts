@@ -13,7 +13,7 @@ export const runs = sqliteTable("runs", {
   // GitHub URL for install, "" for the list fetch.
   target: text("target").notNull(),
   status: text("status", {
-    enum: ["running", "succeeded", "stopped", "failed", "lost"],
+    enum: ["running", "succeeded", "stopped", "failed", "lost", "ready"],
   }).notNull(),
   summary: text("summary").notNull().default(""),
   // UI language ("jp" / "en") selected when this run was started; the agent
@@ -24,7 +24,9 @@ export const runs = sqliteTable("runs", {
   // targetName/zipPath/zipFilename/zipSize/zipSha256/includeData/findings/
   // replacements (auto-replaced path references, static targets only);
   // install carries sourceName/sourceSlug/newName/newSlug/hashResult/
-  // cronResult/findings.
+  // cronResult/findings, and a "ready" (creation-pending) install run also
+  // carries extractedAppPath/kind/includesData/cronJobs for the chat-side
+  // Muse that performs the actual space creation.
   detail: text("detail"),
   startedAt: integer("started_at", { mode: "timestamp_ms" })
     .notNull()

@@ -49,6 +49,11 @@ Status: prototype, verified on 2026-12-09 in one Muse environment with a minimal
 
 - Use `artifact.edit` with the same import instruction only when replacing the implementation of a space that is already registered, and expect the migration file layout to differ because applied migrations cannot be rewritten.
 
+## Installs started from the Space Packager space
+
+- The Space Packager space's background task cannot create the space: the creation tool needs the calling agent to belong to a conversation, and a task spawned from a space action has none, so the call is rejected before the build starts (confirmed in a real run on 2027-01-01). The task therefore does everything up to creation — fetch or clone, extraction, the suspicious-source scan, the pre-import hash verification, and the managed cron job declaration check — and records a "ready" run with the extracted `app/` folder's absolute path, the decided name and slug, the kind, whether data is included, and the cron job declarations.
+- When the user pastes the space's creation request into a chat, complete the installation from that record: create the space from the recorded extracted folder exactly as in the install procedure above, then run the validation below, and report the cron job declarations instead of re-registering them.
+
 ## Validate an installation
 
 - Compare the installed space against the package with SHA-256 for every file listed in `SHA256SUMS.txt`, and treat any difference outside the allowed set as a failed import.

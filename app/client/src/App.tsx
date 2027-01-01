@@ -29,6 +29,7 @@ const STR = {
       stopped: "停止（報告あり）",
       failed: "失敗",
       lost: "結果未受信",
+      ready: "作成待ち",
     } as Record<Run["status"], string>,
     languageLabel: "言語：日本語",
     taskFailureAlert: (taskLabel: string, time: string) =>
@@ -61,7 +62,7 @@ const STR = {
     exportTimeNote: "パッケージ化には数分かかる場合があります。",
     installHeading: "インストール",
     installDesc:
-      "パッケージからソースコードを取り込み、スペースを導入します。不審なソースコードを発見した場合はインストールを中断します。",
+      "パッケージからソースコードを取り込み、スペースを導入します。不審なソースコードを発見した場合はインストールを中断します。検査と照合が終わると「作成待ち」になり、スペースの作成はチャット側の Muse が仕上げます。",
     inputMethod: "入力方法",
     tabZip: "ZIP ファイル",
     tabGithub: "GitHub リポジトリ",
@@ -93,6 +94,18 @@ const STR = {
     newSpace: "新しいスペース",
     hashCheck: "ハッシュ照合",
     cronCheck: "定期ジョブ確認",
+    readyNote:
+      "検査と照合は完了しています。スペースの作成はチャット側の Muse が行います。「作成依頼文をコピー」をチャットに貼ってください。",
+    readySpace: "作成するスペース",
+    appFolder: "展開した app/ フォルダ",
+    cronDeclared: "宣言あり",
+    cronNoneDeclared: "宣言なし",
+    copyCreation: "作成依頼文をコピー",
+    creationAria: (target: string) => `インストール（${target}）の作成依頼文をコピー`,
+    creationCopiedInline: "作成依頼文をコピーしました。どのチャットに貼っても作成を依頼できます。",
+    creationManual:
+      "自動でコピーできませんでした。下の作成依頼文を手動でコピーしてください。どのチャットに貼っても作成を依頼できます。",
+    creationTextLabel: "作成依頼文",
     stoppedLead: "この実行は中止しています。",
     stoppedNoPackage: "パッケージ（ZIP）は作られていません。",
     stoppedNoSpace: "スペースは作られていません。",
@@ -123,6 +136,9 @@ const STR = {
     noticeDownloadCopied: "ダウンロード依頼文をコピーしました。どのチャットに貼っても依頼できます。",
     noticeDownloadManual:
       "ダウンロード依頼文を自動でコピーできませんでした。実行履歴の項目に表示した依頼文を手動でコピーしてください。",
+    noticeCreationCopied: "作成依頼文をコピーしました。どのチャットに貼っても作成を依頼できます。",
+    noticeCreationManual:
+      "作成依頼文を自動でコピーできませんでした。実行履歴の項目に表示した依頼文を手動でコピーしてください。",
     noticeStateFailed: "状態を取得できませんでした。時間をおいて再読み込みしてください。",
     noticeLangSaveFailed: "言語設定を保存できませんでした。",
   },
@@ -134,6 +150,7 @@ const STR = {
       stopped: "Stopped (report available)",
       failed: "Failed",
       lost: "No result received",
+      ready: "Ready to create",
     } as Record<Run["status"], string>,
     languageLabel: "Language: English",
     taskFailureAlert: (taskLabel: string, time: string) =>
@@ -167,7 +184,7 @@ const STR = {
     exportTimeNote: "Packaging may take a few minutes.",
     installHeading: "Install",
     installDesc:
-      "Import the source code from a package and install it as a space. If suspicious source code is found, the installation will be stopped.",
+      "Import the source code from a package and install it as a space. If suspicious source code is found, the installation will be stopped. Once the checks and verification pass, the run becomes “Ready to create”, and Muse in chat finishes the job by creating the space.",
     inputMethod: "Input method",
     tabZip: "ZIP file",
     tabGithub: "GitHub repository",
@@ -200,6 +217,18 @@ const STR = {
     newSpace: "New space",
     hashCheck: "Hash verification",
     cronCheck: "Scheduled job check",
+    readyNote:
+      "Inspection and hash verification are complete. The space itself is created by Muse in chat — copy the creation request and paste it into a chat.",
+    readySpace: "Space to create",
+    appFolder: "Extracted app/ folder",
+    cronDeclared: "Declared",
+    cronNoneDeclared: "None declared",
+    copyCreation: "Copy creation request",
+    creationAria: (target: string) => `Copy the creation request for installation (${target})`,
+    creationCopiedInline: "Creation request copied. Paste it into any chat to have the space created.",
+    creationManual:
+      "It could not be copied automatically. Please copy the creation request below manually. Paste it into any chat to have the space created.",
+    creationTextLabel: "Creation request",
     stoppedLead: "This run has been stopped.",
     stoppedNoPackage: "No package (ZIP) has been created.",
     stoppedNoSpace: "No space has been created.",
@@ -230,6 +259,9 @@ const STR = {
     noticeDownloadCopied: "Download request copied. Paste it into any chat to request the file.",
     noticeDownloadManual:
       "The download request could not be copied automatically. Please copy it manually from the text shown in that run's history entry.",
+    noticeCreationCopied: "Creation request copied. Paste it into any chat to have the space created.",
+    noticeCreationManual:
+      "The creation request could not be copied automatically. Please copy it manually from the text shown in that run's history entry.",
     noticeStateFailed: "Could not load the current state. Please reload after a while.",
     noticeLangSaveFailed: "Could not save the language setting.",
   },
@@ -243,6 +275,8 @@ function statusClass(status: Run["status"]): string {
       return "bg-[var(--accent)] text-[var(--on-accent)]";
     case "succeeded":
       return "bg-emerald-700 text-white dark:bg-emerald-600";
+    case "ready":
+      return "bg-sky-700 text-white dark:bg-sky-600";
     case "stopped":
       return "bg-amber-600 text-white dark:bg-amber-500 dark:text-black";
     default:
@@ -425,6 +459,19 @@ function strDetail(detail: Run["detail"], key: string): string | null {
   return typeof v === "string" && v.length > 0 ? v : null;
 }
 
+function boolDetail(detail: Run["detail"], key: string): boolean | null {
+  const v = detail?.[key];
+  return typeof v === "boolean" ? v : null;
+}
+
+// Declared scheduled jobs recorded on a "ready" install run: an array of
+// short descriptions, or null when the record carries none.
+function cronJobsOf(detail: Run["detail"]): string[] | null {
+  const v = detail?.["cronJobs"];
+  if (!Array.isArray(v)) return null;
+  return v.filter((x): x is string => typeof x === "string");
+}
+
 function findingsOf(detail: Run["detail"]): string[] {
   const v = detail?.["findings"];
   if (!Array.isArray(v)) return [];
@@ -540,6 +587,63 @@ function buildDownloadRequestText(run: Run, targetName: string | null, lang: Lan
 
 type ConsultState = { copied: boolean; text: string } | null;
 type DownloadState = { copied: boolean; text: string } | null;
+type CreationState = { copied: boolean; text: string } | null;
+
+// 作成依頼文 (creation request text) for a "ready" install run, built in
+// the currently selected language. Self-contained: pasted into any chat,
+// it gives Muse in that chat everything needed to finish the install —
+// the target space's name and slug, the extracted app/ folder's absolute
+// path, the space kind, whether data is included, and whether scheduled
+// jobs are declared — and asks for the source to be imported as-is, with
+// only the established allowances, a post-creation hash check against
+// SHA256SUMS.txt, and a report (not a re-registration) when scheduled
+// jobs are declared. Read-only: building or copying this text never
+// touches any record.
+function buildCreationRequestText(run: Run, lang: Lang): string | null {
+  if (run.kind !== "install" || run.status !== "ready") return null;
+  const d = run.detail;
+  const newName = strDetail(d, "newName") ?? strDetail(d, "sourceName");
+  const newSlug = strDetail(d, "newSlug") ?? strDetail(d, "sourceSlug");
+  const appPath = strDetail(d, "extractedAppPath");
+  if (!newName || !newSlug || !appPath) return null;
+  const kind = strDetail(d, "kind");
+  const includesData = boolDetail(d, "includesData");
+  const cronJobs = cronJobsOf(d);
+  const cronList = cronJobs ?? [];
+  const hasCron: boolean | null = cronJobs === null ? null : cronJobs.length > 0;
+  if (lang === "en") {
+    return [
+      "In Space Packager, an installation run has passed inspection and hash verification and is ready to be created. Please create the space from the package.",
+      "",
+      `Space to create: ${newName} (slug: ${newSlug})`,
+      `Extracted app/ folder: ${appPath}`,
+      `Kind: ${kind === "static" ? "Static" : kind === "fullstack" ? "Full-stack" : "Unknown"}`,
+      `Data: ${includesData === true ? "Included" : includesData === false ? "Not included (the space starts with an empty database)" : "Unknown"}`,
+      `Scheduled job declarations: ${hasCron === true ? `Yes (${cronList.length})` : hasCron === false ? "None" : "Unknown"}`,
+      ...(hasCron === true ? cronList.map((j) => `- ${j}`) : []),
+      "",
+      "Please create the space by importing the source in this folder exactly as it is. Do not reimplement or regenerate it.",
+      "The only permitted changes are the name, slug, description, and title, the name field in package.json, and the automatic platformVersion update. Treat icon.webp as outside the scope of hash verification, since it is regenerated on registration.",
+      "After creating the space, verify the created files against the entries in the package's SHA256SUMS.txt.",
+      "If scheduled jobs are declared, do not re-register them; just report that they are declared.",
+    ].join("\n");
+  }
+  return [
+    "スペース・パッケージャーで、インストールの検査と照合が完了し、作成待ちになっているパッケージがあります。スペースの作成をお願いします。",
+    "",
+    `作成するスペース：${newName}（スラッグ：${newSlug}）`,
+    `展開した app/ フォルダ：${appPath}`,
+    `種別：${kind === "static" ? "静的" : kind === "fullstack" ? "フルスタック" : "不明"}`,
+    `データ：${includesData === true ? "含みます" : includesData === false ? "含まれていません（空のデータベースで初期化してください）" : "不明"}`,
+    `定期ジョブの宣言：${hasCron === true ? `あり（${cronList.length}件）` : hasCron === false ? "なし" : "不明"}`,
+    ...(hasCron === true ? cronList.map((j) => `- ${j}`) : []),
+    "",
+    "このフォルダのソースをそのまま取り込んでスペースを作成してください。再実装・再生成はしないでください。",
+    "変更は名前・スラッグ・説明・タイトル・package.json の name と platformVersion の自動更新のみとし、icon.webp は照合対象外としてください（登録時に再生成されるため）。",
+    "作成後に、パッケージの SHA256SUMS.txt の記載と照合してください。",
+    "定期ジョブの宣言がある場合は、再登録はせず、その旨を報告してください。",
+  ].join("\n");
+}
 
 function RunDetail({
   run,
@@ -564,6 +668,11 @@ function RunDetail({
   const zipSha = strDetail(d, "zipSha256");
   const newSlug = strDetail(d, "newSlug");
   const newName = strDetail(d, "newName");
+  const extractedAppPath = strDetail(d, "extractedAppPath");
+  const readyKind = strDetail(d, "kind");
+  const readyIncludesData = boolDetail(d, "includesData");
+  const readyCronJobs = cronJobsOf(d);
+  const ready = run.kind === "install" && run.status === "ready";
   const hashResult = strDetail(d, "hashResult");
   const cronResult = strDetail(d, "cronResult");
   const stopped = run.status === "stopped";
@@ -607,7 +716,7 @@ function RunDetail({
           </ul>
         </div>
       )}
-      {run.kind === "install" && newSlug && (
+      {run.kind === "install" && newSlug && run.status !== "ready" && (
         <p>
           {t.newSpace}: <span className="text-[var(--text)]">{newName ?? newSlug}</span>
           {lang === "en" ? (
@@ -626,6 +735,47 @@ function RunDetail({
             hatch://s/{newSlug}
           </a>
         </p>
+      )}
+      {ready && (
+        <div className="rounded-[var(--radius)] border border-sky-700/50 bg-sky-50 p-3 dark:bg-sky-950/40">
+          <p className="text-sky-900 dark:text-sky-200">{t.readyNote}</p>
+          {(newName || newSlug) && (
+            <p className="mt-1 text-sky-900 dark:text-sky-200">
+              {t.readySpace}: <span className="text-[var(--text)]">{newName ?? newSlug}</span>
+              {newSlug &&
+                (lang === "en" ? (
+                  <>
+                    {" ("}
+                    <span className="font-mono text-[13px]">{newSlug}</span>
+                    {")"}
+                  </>
+                ) : (
+                  <>
+                    （<span className="font-mono text-[13px]">{newSlug}</span>）
+                  </>
+                ))}
+              {readyKind && (
+                <span> · {readyKind === "static" ? t.kindStatic : t.kindFullstack}</span>
+              )}
+            </p>
+          )}
+          {extractedAppPath && (
+            <p className="text-sky-900 dark:text-sky-200">
+              {t.appFolder}:{" "}
+              <span className="font-mono text-[13px] break-all text-[var(--text)]">{extractedAppPath}</span>
+            </p>
+          )}
+          {readyIncludesData !== null && (
+            <p className="text-sky-900 dark:text-sky-200">
+              {t.dataLabel}: {readyIncludesData ? t.pkgDataIncluded : t.pkgDataExcluded}
+            </p>
+          )}
+          {readyCronJobs !== null && (
+            <p className="text-sky-900 dark:text-sky-200">
+              {t.cronCheck}: {readyCronJobs.length > 0 ? t.cronDeclared : t.cronNoneDeclared}
+            </p>
+          )}
+        </div>
       )}
       {run.kind === "install" && hashResult && (
         <p>
@@ -779,6 +929,20 @@ export function App() {
     const copied = await copyTextToClipboard(text);
     setDownloadByRun((prev) => ({ ...prev, [run.id]: { copied, text } }));
     setNotice(copied ? t.noticeDownloadCopied : t.noticeDownloadManual);
+  };
+
+  // 「作成依頼文をコピー」: read-only, same pattern as the copies above.
+  // Copies a self-contained creation request for a "ready" install run,
+  // in the currently selected language; Muse in the chat it is pasted
+  // into performs the actual space creation. The feedback renders
+  // inline in that run's card.
+  const [creationByRun, setCreationByRun] = useState<Record<number, { copied: boolean; text: string }>>({});
+  const onCreationRequest = async (run: Run) => {
+    const text = buildCreationRequestText(run, lang);
+    if (!text) return;
+    const copied = await copyTextToClipboard(text);
+    setCreationByRun((prev) => ({ ...prev, [run.id]: { copied, text } }));
+    setNotice(copied ? t.noticeCreationCopied : t.noticeCreationManual);
   };
 
   // Keep a valid selection as the list arrives (local input state only;
@@ -1203,6 +1367,9 @@ export function App() {
                 const downloadState = downloadByRun[run.id] ?? null;
                 const showDownload =
                   run.kind === "export" && run.status === "succeeded" && strDetail(run.detail, "zipPath") !== null;
+                const creationState: CreationState = creationByRun[run.id] ?? null;
+                const showCreation =
+                  run.kind === "install" && run.status === "ready" && buildCreationRequestText(run, lang) !== null;
                 return (
                   <li key={run.id} className="rounded-[var(--radius)] bg-[var(--surface)] p-4">
                     <div className="flex flex-wrap items-center gap-2">
@@ -1245,6 +1412,35 @@ export function App() {
                                 aria-label={t.downloadTextLabel}
                                 value={downloadState.text}
                                 rows={6}
+                                className="mt-2 w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs leading-5 text-[var(--text)]"
+                              />
+                            </div>
+                          ))}
+                      </div>
+                    )}
+                    {showCreation && (
+                      <div className="mt-2">
+                        <button
+                          type="button"
+                          aria-label={t.creationAria(run.target)}
+                          onClick={() => void onCreationRequest(run)}
+                          className="rounded-[var(--radius)] border border-[var(--border)] px-3 py-2 text-sm font-medium text-[var(--text)]"
+                        >
+                          {t.copyCreation}
+                        </button>
+                        {creationState &&
+                          (creationState.copied ? (
+                            <p role="status" className="mt-2 text-sm text-[var(--dim)]">
+                              {t.creationCopiedInline}
+                            </p>
+                          ) : (
+                            <div className="mt-2">
+                              <p className="text-sm font-medium text-[var(--text)]">{t.creationManual}</p>
+                              <textarea
+                                readOnly
+                                aria-label={t.creationTextLabel}
+                                value={creationState.text}
+                                rows={12}
                                 className="mt-2 w-full rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-xs leading-5 text-[var(--text)]"
                               />
                             </div>
