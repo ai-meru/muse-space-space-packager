@@ -1146,6 +1146,7 @@ export const Actions = {
       // would fail the install before it starts.
       const url = (await ctx.blobs.getUrl(upload.blobKey)) ?? "";
       let localPath: string | null = null;
+      let materializeDiag: string | null = null;
       try {
         const materialized = await ctx.executePrivileged(Privileged.materializeUpload, {
           url,
@@ -1154,11 +1155,22 @@ export const Actions = {
           filename: upload.filename,
         });
         localPath = materialized.ok ? materialized.path : null;
+        materializeDiag = materialized.diag;
       } catch {
         localPath = null;
       }
       if (!localPath) {
-        await completeRun(ctx, runId, "failed", MSG.uploadGone[lang], null);
+        // The screen keeps showing the same "could not get the ZIP"
+        // message; the stage trace from the materializer is kept on
+        // the failed run's detail (readable via getState) so the
+        // failing stage can be identified afterwards.
+        await completeRun(
+          ctx,
+          runId,
+          "failed",
+          MSG.uploadGone[lang],
+          materializeDiag ? { diag: materializeDiag } : null,
+        );
         return { started: false, message: MSG.uploadGone[lang] };
       }
       const result = await startTask(

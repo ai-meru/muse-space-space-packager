@@ -16,7 +16,8 @@
 // store under .space-build/data-workspaces/ instead; those are searched
 // as a fallback when the live store does not hold the key.
 
-import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { inflateRawSync } from "node:zlib";
 import { Database } from "bun:sqlite";
@@ -41,13 +42,23 @@ export const Privileged = definePrivilegedContracts({
     request: z.object({}),
     response: z.object({ slug: z.string().nullable() }),
   },
-  // Writes an uploaded blob's bytes to a real file under the space's
-  // uploads/ folder so an install task can copy it from a local path
-  // instead of fetching a blob URL (which a task cannot resolve). The
-  // bytes are loaded exactly like inspectZip loads them: an absolute
+  // Writes an uploaded blob's bytes to a real file in a fixed
+  // subfolder of the OS temp dir (space-packager-uploads/) so an
+  // install task can copy it from a local path instead of fetching a
+  // blob URL (which a task cannot resolve). The temp dir is used
+  // because the space folder itself is read-only for the privileged
+  // process in production (mkdir under it failed with EROFS), while
+  // the temp dir is writable — the copy-based blob read already relies
+  // on it. The bytes are loaded exactly like inspectZip loads them: an absolute
   // blob URL is fetched first, and any failure falls back to the disk
   // blob store, so an environment where only the URL route reaches the
-  // bytes still materializes.
+  // bytes still materializes. On failure, diag carries a compact trace
+  // of the stages that were reached (null on success) so a failed
+  // install start can be told apart by stage: sanitize, URL fetch,
+  // disk read, or file write. The disk stage also carries a per-root
+  // breakdown (root path, index presence, sqlite open result, row
+  // lookup, object read) so a disk miss can be localized to the root
+  // and step where it happened.
   materializeUpload: {
     request: z.object({
       url: z.string(),
@@ -55,10 +66,15 @@ export const Privileged = definePrivilegedContracts({
       runId: z.number().int(),
       filename: z.string().min(1),
     }),
-    response: z.object({ ok: z.boolean(), path: z.string().nullable() }),
+    response: z.object({
+      ok: z.boolean(),
+      path: z.string().nullable(),
+      diag: z.string().nullable(),
+    }),
   },
   // Removes the materialized upload copies for one install run (files
-  // named "<runId>-…" under the space's uploads/ folder) once the run
+  // named "<runId>-…" in the temp-dir subfolder, plus any an older
+  // build left under the space's uploads/ folder) once the run
   // completes, so extracted ZIPs do not accumulate on disk. A run with
   // no materialized files is a no-op.
   cleanupMaterialized: {
@@ -90,10 +106,49 @@ const EMPTY: ZipSummary = {
   includesData: null,
 };
 
-// Reads one blob's bytes from a blob store directory: the index maps
-// the key to an object id stored at objects/<id[0:2]>/<id> (older rows
-// may instead sit at the legacy objects/<key> path).
-async function readBlobBytes(blobsRoot: string, key: string): Promise<Buffer | null> {
+// Opens one blob index database at the given path and returns the
+// object id the key maps to, plus whether the key's row existed at all.
+// Throws when the database cannot be opened or queried; the caller
+// decides whether to fall back.
+function queryObjectId(
+  dbPath: string,
+  readonly: boolean,
+  key: string,
+): { found: boolean; objectId: string | null } {
+  const db = new Database(dbPath, readonly ? { readonly: true } : {});
+  try {
+    const row = db.query("SELECT object_id FROM blobs WHERE key = ?").get(key) as {
+      object_id: string | null;
+    } | null;
+    return { found: row !== null, objectId: row?.object_id ?? null };
+  } finally {
+    db.close();
+  }
+}
+
+// Reads one blob's bytes from the blob store under one root directory:
+// the index maps the key to an object id stored at
+// blobs/objects/<id[0:2]>/<id> (older rows may instead sit at the legacy
+// blobs/objects/<key> path). When a diag array is passed, a per-root
+// breakdown is appended (root path, whether blobs/index.sqlite exists,
+// whether sqlite opened — with the head of the error when it did not —,
+// how the index was opened ("via:direct" / "via:copy"), whether the
+// key's row was found, and whether the object file read).
+// The breakdown is observational only: it never changes the result, and
+// a failure while recording it never fails the read.
+//
+// The index runs in WAL mode, and a read-only open needs to create the
+// -shm file next to it. The privileged process cannot write into the
+// live space folder, so the direct read-only open can fail with
+// "unable to open database file" whenever the daemon has not yet
+// checkpointed the WAL away (a timing-dependent failure confirmed in
+// production). When the direct open fails, the index and its -wal file
+// are copied into a fresh temp folder and the copy is opened normally,
+// which applies the WAL contents; the temp folder is removed
+// best-effort afterwards.
+async function readBlobBytes(root: string, key: string, diag?: string[]): Promise<Buffer | null> {
+  const blobsRoot = join(root, "blobs");
+  if (diag) diag.push(`root:${root}`);
   // The key reaches the filesystem only through the object id the index
   // maps it to (a parameterized lookup) and, for the legacy layout, as a
   // path component. Refuse anything that could climb out of the store:
@@ -103,20 +158,87 @@ async function readBlobBytes(blobsRoot: string, key: string): Promise<Buffer | n
   // file name that merely contains ".." inside one segment (such as
   // "backup..2027.zip") is not rejected.
   if (key.split("/").includes("..") || key.includes("\\")) return null;
-  let objectId: string | null = null;
-  try {
-    const db = new Database(join(blobsRoot, "index.sqlite"), { readonly: true });
+  if (diag) {
     try {
-      const row = db.query("SELECT object_id FROM blobs WHERE key = ?").get(key) as {
-        object_id: string | null;
-      } | null;
-      objectId = row?.object_id ?? null;
-    } finally {
-      db.close();
+      const s = await stat(join(blobsRoot, "index.sqlite"));
+      diag.push(s.isFile() ? "idx:yes" : "idx:no");
+    } catch {
+      diag.push("idx:no");
     }
-  } catch {
-    return null;
   }
+  const indexPath = join(blobsRoot, "index.sqlite");
+  let objectId: string | null = null;
+  let resolved = false;
+  try {
+    const result = queryObjectId(indexPath, true, key);
+    objectId = result.objectId;
+    resolved = true;
+    if (diag) {
+      diag.push("via:direct");
+      diag.push(result.found ? "row:yes" : "row:no");
+    }
+  } catch (e) {
+    if (diag) {
+      const message = (e instanceof Error ? e.message : String(e)).slice(0, 80);
+      diag.push(`err:${message}`);
+    }
+    // Direct open failed (typically the WAL/-shm problem described
+    // above): copy the index and its WAL into a temp folder and open
+    // the copy normally. Any failure here leaves the read unresolved,
+    // exactly as the old direct-only failure did.
+    let tmpDir: string | null = null;
+    try {
+      tmpDir = await mkdtemp(join(tmpdir(), "blob-index-"));
+      const copyPath = join(tmpDir, "index.sqlite");
+      try {
+        await copyFile(indexPath, copyPath);
+        // The -wal copy is best-effort: when no WAL exists there is
+        // nothing to apply, and a WAL that cannot be copied must not
+        // mask the main file's copy.
+        try {
+          await copyFile(`${indexPath}-wal`, `${copyPath}-wal`);
+        } catch {
+          // no WAL to carry over
+        }
+      } catch (copyError) {
+        if (diag) {
+          const message = (copyError instanceof Error ? copyError.message : String(copyError)).slice(0, 80);
+          diag.push(`copy:err:${message}`);
+        }
+        throw copyError;
+      }
+      try {
+        const result = queryObjectId(copyPath, false, key);
+        objectId = result.objectId;
+        resolved = true;
+        if (diag) {
+          diag.push("via:copy");
+          diag.push(result.found ? "row:yes" : "row:no");
+        }
+      } catch (openError) {
+        if (diag) {
+          const message = (openError instanceof Error ? openError.message : String(openError)).slice(0, 80);
+          diag.push(`copyopen:err:${message}`);
+        }
+      }
+    } catch (e) {
+      // mkdtemp itself failed, or the copy step already recorded its
+      // own token above; either way the read stays unresolved.
+      if (diag && tmpDir === null) {
+        const message = (e instanceof Error ? e.message : String(e)).slice(0, 80);
+        diag.push(`copy:err:${message}`);
+      }
+    } finally {
+      if (tmpDir) {
+        try {
+          await rm(tmpDir, { recursive: true, force: true });
+        } catch {
+          // best-effort cleanup only
+        }
+      }
+    }
+  }
+  if (!resolved) return null;
   const candidates: string[] = [];
   if (
     objectId &&
@@ -131,44 +253,76 @@ async function readBlobBytes(blobsRoot: string, key: string): Promise<Buffer | n
   }
   for (const path of candidates) {
     try {
-      return await readFile(path);
+      const bytes = await readFile(path);
+      if (diag) diag.push("obj:yes");
+      return bytes;
     } catch {
       // try the next layout
     }
   }
+  if (diag) diag.push("obj:no");
   return null;
 }
 
 // Upper bound for a package this reader will hold in memory.
 const MAX_ZIP_BYTES = 512 * 1024 * 1024;
 
-async function loadZipBytes(url: string, key: string): Promise<Buffer | null> {
+// Loads one blob's bytes: an absolute (http/https) URL is fetched
+// first and any failure falls back to the disk blob store. When a diag
+// array is passed, each stage appends a short token describing what
+// happened (URL shape, fetch outcome, disk outcome, and the per-root
+// disk breakdown from loadBlobBytes); callers that pass no diag
+// (inspectZip) get exactly the previous behavior.
+async function loadZipBytes(url: string, key: string, diag?: string[]): Promise<Buffer | null> {
+  if (diag) {
+    diag.push(
+      url === ""
+        ? "url:empty"
+        : url.startsWith("http://") || url.startsWith("https://")
+          ? "url:http"
+          : "url:other",
+    );
+  }
   if (url.startsWith("http://") || url.startsWith("https://")) {
     try {
       const res = await fetch(url, { signal: AbortSignal.timeout(30000) });
       if (res.ok) {
         const declared = Number(res.headers.get("content-length") ?? "");
-        if (Number.isFinite(declared) && declared > MAX_ZIP_BYTES) return null;
+        if (Number.isFinite(declared) && declared > MAX_ZIP_BYTES) {
+          diag?.push("fetch:toolarge");
+          return null;
+        }
         const bytes = Buffer.from(await res.arrayBuffer());
-        if (bytes.byteLength > MAX_ZIP_BYTES) return null;
+        if (bytes.byteLength > MAX_ZIP_BYTES) {
+          diag?.push("fetch:toolarge");
+          return null;
+        }
+        diag?.push("fetch:ok");
         return bytes;
       }
+      diag?.push(`fetch:status${res.status}`);
     } catch {
+      diag?.push("fetch:error");
       // fall through to the disk read
     }
   }
-  return loadBlobBytes(key);
+  const bytes = await loadBlobBytes(key, diag);
+  diag?.push(bytes ? "disk:ok" : "disk:null");
+  return bytes;
 }
 
 // Reads one blob's bytes from this space's blob store on disk (the live
-// store first, then staged audit/build stores as a fallback).
-async function loadBlobBytes(key: string): Promise<Buffer | null> {
-  const roots = new Set<string>();
+// store first, then staged audit/build stores as a fallback). Roots are
+// tried in a fixed order — HATCH_SPACE_DIR itself, then process.cwd(),
+// then each staged fallback folder — and when a diag array is passed
+// each root tried appends its own breakdown via readBlobBytes.
+async function loadBlobBytes(key: string, diag?: string[]): Promise<Buffer | null> {
+  const roots: string[] = [];
   const spaceDir = process.env["HATCH_SPACE_DIR"];
-  if (spaceDir) roots.add(spaceDir);
-  roots.add(process.cwd());
+  if (spaceDir) roots.push(spaceDir);
+  if (!roots.includes(process.cwd())) roots.push(process.cwd());
   for (const root of roots) {
-    const bytes = await readBlobBytes(join(root, "blobs"), key);
+    const bytes = await readBlobBytes(root, key, diag);
     if (bytes) return bytes;
   }
   // Staged copies of this space (the audit / build sandboxes) keep their
@@ -193,7 +347,7 @@ async function loadBlobBytes(key: string): Promise<Buffer | null> {
       }
       dirs.sort((a, b) => b.mtimeMs - a.mtimeMs);
       for (const dir of dirs.slice(0, 8)) {
-        const bytes = await readBlobBytes(join(dir.path, "blobs"), key);
+        const bytes = await readBlobBytes(dir.path, key, diag);
         if (bytes) return bytes;
       }
     } catch {
@@ -408,38 +562,68 @@ export const PrivilegedHandlers = definePrivilegedHandlers(Privileged, {
     }
   },
   materializeUpload: async ({ url, key, runId, filename }) => {
+    const diag: string[] = [];
     try {
       const safe = sanitizeUploadName(filename);
-      if (!safe) return { ok: false, path: null };
-      const bytes = await loadZipBytes(url, key);
-      if (!bytes) return { ok: false, path: null };
-      const dir = join(spaceDir(), "uploads");
-      await mkdir(dir, { recursive: true });
-      const path = join(dir, `${runId}-${safe}`);
-      await writeFile(path, bytes);
-      return { ok: true, path };
-    } catch {
-      return { ok: false, path: null };
+      if (!safe) return { ok: false, path: null, diag: "stage:sanitize" };
+      const bytes = await loadZipBytes(url, key, diag);
+      if (!bytes) {
+        diag.push("bytes:none");
+        return { ok: false, path: null, diag: diag.join(";") };
+      }
+      diag.push("bytes:ok");
+      // The space folder is read-only for the privileged process
+      // (production evidence: mkdir under it failed with EROFS), so the
+      // materialized copy lives in a fixed subfolder of the OS temp
+      // dir, which the copy-based blob read already proved writable.
+      // The folder and file modes keep the copy readable by the
+      // separate install-task process.
+      const dir = join(tmpdir(), "space-packager-uploads");
+      try {
+        await mkdir(dir, { recursive: true, mode: 0o755 });
+        const path = join(dir, `${runId}-${safe}`);
+        await writeFile(path, bytes, { mode: 0o644 });
+        return { ok: true, path, diag: null };
+      } catch (e) {
+        const message = (e instanceof Error ? e.message : String(e)).slice(0, 120);
+        diag.push(
+          "stage:write",
+          `dir:${dir}`,
+          process.env["HATCH_SPACE_DIR"] ? "env:set" : "env:unset",
+          `err:${message}`,
+        );
+        return { ok: false, path: null, diag: diag.join(";") };
+      }
+    } catch (e) {
+      const message = (e instanceof Error ? e.message : String(e)).slice(0, 120);
+      diag.push("stage:error", `err:${message}`);
+      return { ok: false, path: null, diag: diag.join(";") };
     }
   },
   cleanupMaterialized: async ({ runId }) => {
-    try {
-      const dir = join(spaceDir(), "uploads");
-      const prefix = `${runId}-`;
+    // Best-effort: sweep the temp-folder copies (the current write
+    // target) and any copies an older build left under the space's
+    // uploads/ folder. A missing folder or a failed removal never
+    // changes the caller's outcome.
+    const prefix = `${runId}-`;
+    const dirs = [join(tmpdir(), "space-packager-uploads"), join(spaceDir(), "uploads")];
+    for (const dir of dirs) {
       let entries: string[];
       try {
         entries = await readdir(dir);
       } catch {
-        return { ok: true };
+        continue;
       }
       for (const entry of entries) {
         if (entry.startsWith(prefix)) {
-          await rm(join(dir, entry), { force: true });
+          try {
+            await rm(join(dir, entry), { force: true });
+          } catch {
+            // best-effort only
+          }
         }
       }
-      return { ok: true };
-    } catch {
-      return { ok: false };
     }
+    return { ok: true };
   },
 });
