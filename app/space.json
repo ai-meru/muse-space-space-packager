@@ -1,0 +1,8 @@
+{
+  "description": "A tool that packages Muse spaces into ZIP files and installs spaces from packages. It lets the user pick a space from a list to export as a source-code ZIP, and install a space from an uploaded ZIP file or a GitHub repository URL, with agent tasks doing the work in the background.",
+  "entry": "client/dist/index.html",
+  "name": "Space Packager",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "supesu-patukeziya"
+}
