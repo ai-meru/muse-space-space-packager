@@ -4,6 +4,14 @@ app/DATA-PLAN.md
 app/drizzle/meta/_journal.json
 .space-build/
 .space-build-cvm/
+.bun-cache/
+.harness/
+.xmds-icon
 app/app.db
 app/app.db-shm
 app/app.db-wal
+app/blobs/
+app/client/dist/
+app/client/dist-cvm/
+app/server/dist/
+**/.tsbuildinfo*
