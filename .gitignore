@@ -1,0 +1,9 @@
+# Muse space distribution exclusions (unified 2027-01-03)
+app/AGENTS.md
+app/DATA-PLAN.md
+app/drizzle/meta/_journal.json
+.space-build/
+.space-build-cvm/
+app/app.db
+app/app.db-shm
+app/app.db-wal
